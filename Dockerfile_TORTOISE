@@ -1,10 +1,12 @@
 FROM nvidia/cuda:12.2.2-runtime-ubuntu22.04 AS builder
 
-# TORTOISE supports ITK 5.3. Keep this pin independent of ANTs: TORTOISE only
-# links to ITK, and its serialized transforms are consumed by whichever ANTs
-# installation the downstream application provides.
+# ITK 6.0b01, the version upstream TORTOISE targets. Keep this pin independent of
+# ANTs: TORTOISE only links to ITK, and its serialized transforms are consumed by
+# whichever ANTs installation the downstream application provides. ITK uses the
+# system Eigen: its bundled Eigen is newer than the Eigen 3.4 TORTOISE includes,
+# and the two cannot share a translation unit.
 ARG ITK_REPO=https://github.com/InsightSoftwareConsortium/ITK.git
-ARG ITK_SHA=1fc47c7bec4ee133318c1892b7b745763a17d411
+ARG ITK_SHA=0f93d6c875ab1a053ccb1a27f9f55b8aa2c4c20b
 ARG MAX_JOBS=2
 ENV CMAKE_BUILD_PARALLEL_LEVEL=${MAX_JOBS}
 
@@ -45,6 +47,7 @@ RUN \
       -GNinja \
       -DBUILD_SHARED_LIBS=ON \
       -DBUILD_TESTING=OFF \
+      -DITK_USE_SYSTEM_EIGEN=ON \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX=/opt/tortoise-itk \
   && cmake --build /tmp/itk-build \
@@ -53,13 +56,14 @@ RUN \
 
 
 # Source is PennLINC's TORTOISE fork, not QMICodeBase/TORTOISEV4 upstream.
-# Its `upstream-port` branch is f559360 -- the newest upstream commit still
-# targeting ITK 5.3 -- plus the seven
-# post-cutoff upstream commits cherry-picked. It carries the qsiprep-side
-# additions that stock TORTOISE rejects: --epi_working_res,
-# --DRBUDDI_synth_shell_bval and the --ncores fixes.
+# Its `pennlinc-4.3.1` branch is upstream 4.3.1 (e0f8155) with PennLINC's
+# commits on top: the options stock TORTOISE lacks (--epi_working_res,
+# --DRBUDDI_synth_shell_bval, --ncores, --gpu_cpu_ratio,
+# --DRBUDDI_structural_rigid_tolerance, --DRBUDDI_disable_initial_rigid), DRBUDDI
+# and EPIREG fixes, and DIFFPREP's _native_repol.nii output and cubic B-spline
+# resampling.
 ARG TORTOISE_REPO=https://github.com/PennLINC/qsiprep_TORTOISE.git
-ARG TORTOISE_SHA=6108a894203d60b6cb9188107e5183b17af95b4a
+ARG TORTOISE_SHA=d4afdb8d4de4a21e2a7ebafbe7cea45dd03422fd
 #
 # The clone must land on /src/TORTOISEV4. CMAKE_RUNTIME_OUTPUT_DIRECTORY is
 # ${CMAKE_BINARY_DIR}/../bin, so configuring inside <root>/TORTOISEV4 writes the
@@ -72,28 +76,28 @@ RUN \
   && cd /src/TORTOISEV4 \
   && git checkout ${TORTOISE_SHA} \
   && cd TORTOISEV4 \
-  && sed -i '/BrukerBmatToTORTOISEBMTXT/d' CMakeLists.txt \
-  && sed -i '/JoanahRegisterAlongAxes/d' CMakeLists.txt \
-  && sed -i -E '/^[[:space:]]*(add_executable|target_include_directories|target_link_libraries|target_compile_definitions)\(DRTAMAS/d' CMakeLists.txt \
   && cmake . \
       -DUSECUDA=0 \
       -DQSIPREP=1 \
-      -DITK_DIR=/opt/tortoise-itk/lib/cmake/ITK-5.3 \
+      -DITK_DIR=/opt/tortoise-itk/lib/cmake/ITK-6.0 \
       -DISDEBUG=0 \
       && \
     cmake --build . \
+  && rm -rf /src/TORTOISEV4/bin/DRTAMAS /src/TORTOISEV4/bin/TORTOISEProcess_JOANAH \
   && mkdir -p \
       /src/TORTOISEV4/bin/lib/itk \
       /src/TORTOISEV4/bin/share/licenses/ITK \
   && cp -a /opt/tortoise-itk/lib/*.so* /src/TORTOISEV4/bin/lib/itk/ \
   && cp \
-      /opt/tortoise-itk/share/doc/ITK-5.3/LICENSE \
-      /opt/tortoise-itk/share/doc/ITK-5.3/NOTICE \
+      /opt/tortoise-itk/share/doc/ITK-6.0/LICENSE \
+      /opt/tortoise-itk/share/doc/ITK-6.0/NOTICE \
       /src/TORTOISEV4/bin/share/licenses/ITK/ \
   && find /src/TORTOISEV4/bin/lib/itk -type f -name '*.so*' -exec \
       patchelf --force-rpath --set-rpath '$ORIGIN' {} \; \
   && find /src/TORTOISEV4/bin -maxdepth 1 -type f -executable -exec \
       patchelf --force-rpath --set-rpath '$ORIGIN/lib/itk' {} \; \
+  && ! find /src/TORTOISEV4/bin -type f -executable -exec readelf -d {} + 2>/dev/null \
+      | grep -q /opt/tortoise-itk \
   && ldd /src/TORTOISEV4/bin/TORTOISEProcess \
       | grep -q '/src/TORTOISEV4/bin/lib/itk/libITK' \
   && ! ldd /src/TORTOISEV4/bin/TORTOISEProcess | grep -q 'not found' \

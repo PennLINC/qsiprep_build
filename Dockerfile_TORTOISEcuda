@@ -33,15 +33,16 @@ RUN apt update && apt full-upgrade -y && \
 
 
 # Source is PennLINC's TORTOISE fork, not QMICodeBase/TORTOISEV4 upstream.
-# Its `upstream-port` branch is f559360 -- the newest upstream commit still
-# targeting ITK 5.3 -- plus the seven
-# post-cutoff upstream commits cherry-picked. It carries the qsiprep-side
-# additions that stock TORTOISE rejects: --epi_working_res,
-# --DRBUDDI_synth_shell_bval and the --ncores fixes.
+# Its `pennlinc-4.3.1` branch is upstream 4.3.1 (e0f8155) with PennLINC's
+# commits on top: the options stock TORTOISE lacks (--epi_working_res,
+# --DRBUDDI_synth_shell_bval, --ncores, --gpu_cpu_ratio,
+# --DRBUDDI_structural_rigid_tolerance, --DRBUDDI_disable_initial_rigid), DRBUDDI
+# and EPIREG fixes, and DIFFPREP's _native_repol.nii output and cubic B-spline
+# resampling.
 #
 # Keep TORTOISE_SHA in sync with Dockerfile_TORTOISE.
 ARG TORTOISE_REPO=https://github.com/PennLINC/qsiprep_TORTOISE.git
-ARG TORTOISE_SHA=6108a894203d60b6cb9188107e5183b17af95b4a
+ARG TORTOISE_SHA=d4afdb8d4de4a21e2a7ebafbe7cea45dd03422fd
 #
 # The clone must land on /src/TORTOISEV4. CMAKE_RUNTIME_OUTPUT_DIRECTORY is
 # ${CMAKE_BINARY_DIR}/../bin, so configuring inside <root>/TORTOISEV4 writes the
@@ -54,13 +55,10 @@ RUN \
   && cd /src/TORTOISEV4 \
   && git checkout ${TORTOISE_SHA} \
   && cd TORTOISEV4 \
-  && sed -i '/BrukerBmatToTORTOISEBMTXT/d' CMakeLists.txt \
-  && sed -i '/JoanahRegisterAlongAxes/d' CMakeLists.txt \
-  && sed -i -E '/^[[:space:]]*(add_executable|target_include_directories|target_link_libraries|target_compile_definitions)\(DRTAMAS/d' CMakeLists.txt \
   && cmake . \
       -DUSECUDA=1 \
       -DQSIPREP=1 \
-      -DITK_DIR=/opt/tortoise-itk/lib/cmake/ITK-5.3 \
+      -DITK_DIR=/opt/tortoise-itk/lib/cmake/ITK-6.0 \
       -DISDEBUG=0 \
       && \
     cmake --build . --target TORTOISEProcess_cuda DRBUDDI_cuda \
