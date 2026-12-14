@@ -1,0 +1,89 @@
+ARG TAG_DSISTUDIO=26.1.2
+
+FROM pennlinc/qsiprep-dsistudio:${TAG_DSISTUDIO} AS dsistudio_cpu
+
+# CUDA build of DSI Studio, at the same commit as Dockerfile_DSIStudio.
+#
+# DSI Studio's CUDA code (cuda/reg.cu, reg_linear.cu, reg_cdm.cu: linear and
+# CDM registration) is only built by its CMakeLists.txt, which needs Qt6;
+# dsi_studio.pro (qmake, used for the CPU build) has no CUDA support. CMake
+# turns CUDA on whenever find_package(CUDAToolkit) succeeds, so building in a
+# -devel image is enough. This matches upstream's own Linux CUDA packages
+# (build_packages/ubuntu2204/Dockerfile_ubuntu2204_qt6_cuda): an
+# nvidia/cuda:*-devel-ubuntu22.04 image, Qt6 from apt, Kitware's CMake, and
+# `cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DTIPL_DIR=.`.
+#
+# The CUDA runtime is linked statically (CMAKE_CUDA_RUNTIME_LIBRARY Static),
+# so the binary needs only the driver's libcuda.so.1 at run time, which the
+# NVIDIA container runtime mounts with `--gpus`. Without a GPU, DSI Studio
+# logs that CUDA is unavailable and runs registration on the CPU.
+FROM nvidia/cuda:12.2.2-devel-ubuntu22.04 AS builder
+ARG MAX_JOBS=2
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && \
+  apt-get install --no-install-recommends -y \
+    ca-certificates \
+    curl \
+    gnupg \
+    unzip \
+    wget \
+    build-essential \
+    ninja-build \
+    zlib1g-dev \
+    libglu1-mesa-dev \
+    qt6-base-dev \
+    libqt6charts6-dev \
+    libqt6opengl6-dev && \
+  wget -O /tmp/kitware-archive.key https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null && \
+  gpg --dearmor /tmp/kitware-archive.key && \
+  mv /tmp/kitware-archive.key.gpg /usr/share/keyrings/kitware-archive-keyring.gpg && \
+  echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" > /etc/apt/sources.list.d/kitware.list && \
+  apt-get update && \
+  apt-get install --no-install-recommends -y cmake cmake-data && \
+  apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+# Keep DSI_SHA and TIPL_SHA in sync with Dockerfile_DSIStudio.
+ARG DSI_SHA=03476a67bc96a1d0c90928001b5dd1c490539ee0
+ARG TIPL_SHA=ebd2d8b1ee13d6f87e78db62f2f1a1400b353898
+
+# CMake >= 3.23 sets CUDA_ARCHITECTURES to "all" (Maxwell through Hopper with
+# CUDA 12.2, plus PTX for the newest), as upstream does.
+RUN mkdir -p /opt/dsi-studio \
+  && cd /opt/dsi-studio \
+  && curl -sSLO https://github.com/frankyeh/DSI-Studio/archive/${DSI_SHA}.zip \
+  && unzip -q ${DSI_SHA}.zip \
+  && mv DSI-Studio-${DSI_SHA} src \
+  && rm ${DSI_SHA}.zip \
+  && curl -sSLO https://github.com/frankyeh/TIPL/archive/${TIPL_SHA}.zip \
+  && unzip -q ${TIPL_SHA}.zip \
+  && mv TIPL-${TIPL_SHA} src/TIPL \
+  && rm ${TIPL_SHA}.zip \
+  && cd src \
+  && cmake -S . -B build -GNinja \
+      -DCMAKE_BUILD_TYPE:STRING=Release \
+      -DTIPL_DIR=. \
+  && grep -q 'TIPL_USE_CUDA' build/build.ninja \
+  && cmake --build build --parallel ${MAX_JOBS} \
+  && mv build/dsi_studio /opt/dsi-studio/dsi_studio_cuda \
+  && rm -rf /opt/dsi-studio/src
+
+# The CPU image plus the CUDA binary, next to the CPU one in /opt/dsi-studio.
+# The CUDA binary is a separate file rather than a replacement: it links Qt6
+# where the CPU build links Qt5, and the CPU build stays the default.
+FROM dsistudio_cpu
+RUN apt-get update && \
+  apt-get install --no-install-recommends -y \
+    libqt6core6 \
+    libqt6gui6 \
+    libqt6widgets6 \
+    libqt6opengl6 \
+    libqt6openglwidgets6 \
+    libqt6charts6 \
+    libqt6network6 \
+    libglu1-mesa && \
+  apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+COPY --from=builder /opt/dsi-studio/dsi_studio_cuda /opt/dsi-studio/dsi_studio_cuda
+RUN ! ldd /opt/dsi-studio/dsi_studio_cuda | grep -q 'not found' \
+  && ! ldd /opt/dsi-studio/dsi_studio_cuda | grep -q 'libcudart' \
+  && /opt/dsi-studio/dsi_studio_cuda --version
